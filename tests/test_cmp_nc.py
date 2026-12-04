@@ -37,7 +37,10 @@ class CompareNetCDFTests(unittest.TestCase):
                 timeout=30,
             )
 
-            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = 0 if a == b else 1
+            self.assertEqual(
+                result.returncode, expected, result.stderr
+            )
             return result.stdout
 
     def test_signed_integer_adjacent(self):

@@ -224,6 +224,13 @@ v0.1.2-beta, bit for bit.
 
 ## Changes after v0.1.3-beta
 
+- `tools/cmp_nc.py` exits with 0 when compared values are bit-identical,
+  1 when differences are found and 2 on an error, so scripts can use it
+  as a gate. `--json FILE` writes the full result to a new file.
+  Existing destinations are never overwritten and cause exit status 2.
+  `--strict` also counts variables found in one file only, and differing
+  dimension names, as differences. By default, variables found in one
+  file only are listed and skipped, as before.
 - `tools/cmp_nc.py` compares values as stored, bit for bit, as its header
   says: `0.0` and `-0.0`, NaNs with different payloads, and different
   storage types (float32 against float64, packed against unpacked) now
