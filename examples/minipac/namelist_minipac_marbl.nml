@@ -39,13 +39,14 @@
     ndtfast = 60
     ninfo = 1
     ntimes = 288
+    reference_date = 2000, 1, 1
 /
 
-&rho0_settings
+&eos_settings
     rho0 = 1000.0
 /
 
-&ubind_settings
+&boundary_settings
     ubind = 0.1
 /
 
@@ -55,7 +56,7 @@
     zob = 0.01
 /
 
-&lateral_visc_settings
+&horizontal_mixing_settings
     visc2 = 0.0
 /
 
@@ -111,14 +112,10 @@
     title = 'roms_gpu example: MiniPac 3 days with MARBL, 2x2 tiles on 4 GPUs'
 /
 
-&reference_date_settings
-    reference_date = 2000, 1, 1
-/
-
 &basic_output_settings
     monthly_restarts = .false.
     nrpf_avg = 1
-    nrpf_his = 100
+    nrpf_his = 12
     output_period_avg = 604800.0
     output_period_his = 21600.0
     output_period_rst = 259200.0
@@ -154,10 +151,10 @@
 /
 
 &bgc_settings
-    nrpf_bgc_his = 100
-    nrpf_bgc_his_dia = 100
+    nrpf_bgc_his = 12
+    nrpf_bgc_dia_his = 12
     output_period_bgc_his = 21600.0
-    output_period_bgc_his_dia = 21600.0
+    output_period_bgc_dia_his = 21600.0
     wrt_bgc_his = .true.
     wrt_bgc_dia_his = .true.
 /

@@ -137,11 +137,22 @@ mpiexec -n <ranks> build_gpu/roms_gpu_cuda run namelist.nml
   GPU rank to the CPU cores next to its GPU.
 - **Environment:** set `MPICH_GPU_SUPPORT_ENABLED=1` to use GPU-to-GPU halo
   exchange (CUDA-aware MPI required); leave it unset otherwise.
-- **Namelist:** the same groups and keys as UCLA ROMS, plus `np_xi` and
-  `np_eta` (GPU tiles), `nt_bgc` (32 with MARBL) and `nt_passive`. MARBL runs
-  with `use_marbl = .true.` in `&marbl_biogeochemistry_settings`. Paths are
-  relative to the namelist file. A group with a key the GPU model does not
-  know stops the run at start-up, naming the group.
+- **Namelist:** the UCLA ROMS 0.17 namelist: the same groups, keys,
+  defaults and required groups, and the same stops on retired and unknown
+  names, so one namelist runs on both models. `src/namelist.nml` is the
+  template: UCLA ROMS's template unchanged, then a GPU-only section
+  (`&tile_settings`, `&passive_tracers`). Set `np_xi` and `np_eta` (GPU
+  tiles), `nt_bgc` (32 with MARBL) and `nt_passive` in `&param_settings`,
+  and `rho0` in `&eos_settings` (required; a run-time value). MARBL runs with
+  `use_marbl = .true.` in `&marbl_biogeochemistry_settings`. Paths are
+  relative to the namelist file. A setting the GPU model does not implement
+  (for example `eos = 'linear'`, `vmix_scheme = 'background'`, a CPU-only
+  group switched on) stops the run at start-up, naming the key; so does a
+  retired or unknown group or key (`src/host/namelist_scan.F90`), and a
+  group with a key the GPU model does not know stops naming the group.
+  `NAMELIST_COMPAT` lists what each release reads and what stops. Convert a
+  0.16 namelist with UCLA ROMS's `Tools-Roms/convert_cppdefs.py
+  --namelist-only`.
 - **Surface forcing:** bulk (COARE 3.0) when the forcing files hold
   `uwnd`, `vwnd`, `Tair` and `qair`, otherwise flux forcing (`sustr`,
   `svstr`, `shflux`, `swflux`, `swrad`). Each field is read either on the
@@ -152,10 +163,10 @@ mpiexec -n <ranks> build_gpu/roms_gpu_cuda run namelist.nml
   shape and interpolates half-resolution fields as the CPU model does. Any
   other shape stops the run at start-up. Surface restoring (SSS, SST,
   MARBL DIC/ALK) is switched on with
-  `&surf_frc_settings sflx_corr / qcorrection / cflx_corr` (see
-  `NAMELIST_COMPAT`).
+  `&surface_restoring_settings restore_sss / restore_sst / restore_dic_alk`,
+  each with its rate (see `NAMELIST_COMPAT`).
 - **MARBL forcing:** `dust` and `iron` are always read, `xco2_air` and
-  `xco2_air_alt`, `nox` and `nhy` with `&bgc_settings use_xco2air_forcing`,
+  `xco2_air_alt`, `nox` and `nhy` with `&marbl_biogeochemistry_settings use_xco2air_forcing`,
   `use_nox_forcing` and `use_nhy_forcing` (default `.true.`); one that is in
   no file stops the run.
 - **MARBL output** (`&bgc_settings`), in double as in UCLA ROMS: the tracers
@@ -168,12 +179,13 @@ mpiexec -n <ranks> build_gpu/roms_gpu_cuda run namelist.nml
   co3_sat_arag. An empty list writes these; a name of another MARBL
   diagnostic stops a run that writes diagnostics.
 - **Namelist versions:** `NAMELIST_COMPAT` gives the UCLA ROMS namelist
-  each release reads (0.11.0 so far) and the later keys it does not.
+  each release reads (0.11.0 up to v0.1.3-beta, 0.17.0 next) and the later
+  keys it does not.
 - **Output files** are named as UCLA ROMS names them,
   `<output_root_name>_<stream>.<YYYYMMDDHHMMSS>.nc` (streams `his`, `rst`,
   `avg`, `bgc`, `bgc_avg`, `bgc_dia`, `bgc_dia_avg`, `cdr`, `cdrtrc`, `cdrgas`, `rnd`, `uscl`, and
   `<extract_root_name>_bry`), where the date is the model date at which the
-  file is started, counted from `&reference_date_settings reference_date`
+  file is started, counted from `&time_stepping reference_date`
   (default 2000/1/1). `ocean_time` is in seconds, with `long_name = "Time
   since YYYY/MM/DD"`. Files are whole (not split by rank) NetCDF-4.
 
@@ -207,7 +219,7 @@ v0.1.2-beta, bit for bit.
   `akt_bak` (`&vertical_mixing_settings`) take effect; before, the GPU
   model used 0.01, 0 and 0 whatever the namelist said. Runs with other
   values change and now match UCLA ROMS.
-- `tnu2` (`&tracer_diff2`) is used: each tracer's harmonic diffusivity is
+- `tnu2` (`&horizontal_mixing_settings`) is used: each tracer's harmonic diffusivity is
   its `tnu2` entry plus the sponge ramp, per tracer as in UCLA ROMS (one
   value per tracer, in UCLA ROMS's tracer order). Before, the GPU model
   ignored `tnu2` and diffused with the sponge ramp only. Runs with
@@ -234,14 +246,52 @@ v0.1.2-beta, bit for bit.
   Integer difference magnitudes are computed before conversion to
   floating point, avoiding false zero differences for large integers.
   Character arrays report differences without numerical conversion.
-  Integer difference magnitudes are computed before conversion to
-  floating point, avoiding false zero differences for large integers.
-  Character arrays report differences without numerical conversion.
+- Namelist (breaking): the GPU model reads UCLA ROMS's 0.17 namelist, with
+  its defaults, required groups and keys, and its stops on retired and
+  unknown names (`NAMELIST_COMPAT`; template `src/namelist.nml`, kept equal
+  to UCLA ROMS's by `tools/check_namelist_template.py`). A 0.16-era
+  namelist stops at start-up with the new name; convert it with UCLA ROMS's
+  `Tools-Roms/convert_cppdefs.py --namelist-only`, then change by hand the
+  GPU-only names `n` (now `nz`), `ininame` (`inifile`), `nrrec` (gone),
+  `frcfile` (`frcfiles`), `&tides_settings` (`&tidal_frc_settings`) and
+  `&passive_tracers n_passive` (`nt_passive`). Moves and renames:
+  `&periodic_settings`, `&open_boundary_settings` and `&ubind_settings` into
+  `&boundary_settings`; `sflx_corr`, `qcorrection`, `cflx_corr` and their
+  rate groups into `&surface_restoring_settings` (`restore_sss`,
+  `restore_sst`, `restore_dic_alk`, `dSSSdt`, `dSSTdt`, `dCdt`); `eos` and
+  `&rho0_settings` into `&eos_settings`; the MARBL forcing keys from
+  `&bgc_settings` into `&marbl_biogeochemistry_settings`;
+  `lmd_mixing` and `ana_vmix` into `vmix_scheme`; the three CDR forcing
+  logicals into `cdr_forcing_type`; `output_period_uscl` and `nrpf_uscl`
+  into `output_period_upscale` and `nrpf_upscale`; the BGC diagnostics
+  period keys into `output_period_bgc_dia_his`, `nrpf_bgc_dia_his`,
+  `output_period_bgc_dia_avg` and `nrpf_bgc_dia_avg`. `parallel_io` and
+  `use_boundary_sponge` are gone (the build decides the file layout; no
+  sponge is `v_sponge = 0`). `rho0` is a required run-time value in
+  `&eos_settings` (it was a build constant, 1000), so `-DROMS_RHO0` is gone.
+  The required groups and keys are UCLA ROMS's. Defaults now as UCLA ROMS:
+  `wrt_W` `.true.` (was `.false.`), `output_period_rst` 100 (2000), `ubind` 0 (0.1), and no default
+  restoring rate (7.777 cm/day); a case that relied on the old defaults
+  must set them. Groups and keys of CPU-only features are read with the
+  CPU's key lists, so a misspelled key stops the run (`feature_guard.F90` is
+  gone; its checks are in the readers).
+- Namelist (breaking): the GPU reads ucla-roms 0.17's folded groups. Five
+  groups are retired and stop at start-up with the new place:
+  `&reference_date_settings` (`reference_date`) and `&stdout_diag_settings`
+  (`code_check_mode`) are keys of `&time_stepping` now, and
+  `&lateral_visc_settings` (`visc2`), `&tracer_diff2` (`tnu2`) and
+  `&gamma2_settings` (`gamma2`) are keys of the optional
+  `&horizontal_mixing_settings`. `Tools-Roms/convert_cppdefs.py
+  --namelist-only` converts a namelist. `code_check_mode` is read and not
+  used.
+- Namelist: `wrt_avg_temp` and `wrt_avg_salt` default to `.true.`, and
+  `wrt_temp` and `wrt_salt` stay `.true.` as in v0.1.3-beta (ucla-roms 0.17's
+  defaults): temperature and salinity are in the history and the averages
+  files unless a namelist turns them off.
 - Namelist: UCLA ROMS settings that the GPU model reads but cannot honour
   now stop the run at start-up, naming the key, instead of being ignored:
-  `wrt_temp_dia`, `wrt_salt_dia`, `diag_uv`, `diag_trc` (before: a
-  warning) and `wrt_swflx` set to `.true.`, `fs_selftest > 0` with the
-  implicit free surface, and a `marbl_config_file` that does not exist (before, MARBL ran with its
+  `diag_uv`, `diag_trc` (before: a warning) and `wrt_swflx` set to
+  `.true.`, `fs_selftest > 0` with the implicit free surface, and a `marbl_config_file` that does not exist (before, MARBL ran with its
   default settings; `marbl_config_file = ""` still does that).
 - Namelist: the UCLA ROMS keys `v_sponge_trc` (`&v_sponge_settings`),
   `cdr_carbonate_sensitivity_time_interpolation` (`&cdr_lite_settings`),
@@ -257,10 +307,10 @@ v0.1.2-beta, bit for bit.
   step (before, ignored). `wrt_avg_temp` / `wrt_avg_salt` write
   temperature / salinity to the `_avg` file, also without MARBL; with
   MARBL, `marbl_tracers_to_write` still selects them as before (an empty
-  list averages every tracer), as in UCLA ROMS. Their default `.false.`
-  leaves the output of existing namelists unchanged.
-- MARBL forcing: `&bgc_settings use_xco2air_forcing`, `use_nox_forcing` and
-  `use_nhy_forcing` (default `.true.`) switch the reading of atmospheric xCO2
+  list averages every tracer), as in UCLA ROMS. Their default is `.true.`
+  (see "Changes after v0.1.3-beta").
+- MARBL forcing: `&marbl_biogeochemistry_settings use_xco2air_forcing`,
+  `use_nox_forcing` and `use_nhy_forcing` (default `.true.`) switch the reading of atmospheric xCO2
   and of the NOx and NHy deposition, as in UCLA ROMS after 0.16.0. With
   `use_xco2air_forcing = .false.`, both carbonate systems see
   `xco2air_default` (default 284.7 ppm). A variable that is in no forcing
@@ -363,10 +413,19 @@ v0.1.2-beta, bit for bit.
   the depth mean of the viscous increment: the sponge did not damp
   `ubar`, `vbar` and `zeta`. Runs without lateral viscosity are unchanged
   bit for bit.
-- Namelist: `parallel_io` (`&pio_settings`, default `.true.`), as in UCLA
-  ROMS after 0.16.0: the GPU reads and writes joined files only, so
-  `parallel_io = .false.` (UCLA ROMS's per-rank files) stops the run.
-  `pio_stride` and `pio_direct_read` are read and ignored.
+- Namelist: the GPU reads and writes joined files only, as a UCLA ROMS
+  `make PIO=yes` build; the file layout is not a namelist setting
+  (`parallel_io` is retired and stops the run). `pio_stride` and
+  `pio_direct_read` (`&pio_settings`) are checked as UCLA ROMS does and
+  otherwise ignored.
+- Namelist: start-up checks of UCLA ROMS the GPU now has (`NAMELIST_COMPAT`):
+  with `wrt_file_rst`, every output stream that is on needs `nrpf_*` times
+  its period to divide `output_period_rst`; `dt` must divide the `his`, `avg`
+  and BGC output periods; the MARBL step must not exceed 10800 s; `pio_stride`
+  and `pio_direct_read` are validated; `ana_tides` and the `wrt_*_dia` keys
+  stop only where UCLA ROMS uses them. The minipac example's `nrpf_his` and
+  `nrpf_bgc_*` are now 12 (they were 100, which UCLA ROMS refuses with
+  `output_period_rst = 259200`).
 - Namelist: `use_marbl` (`&marbl_biogeochemistry_settings`, default
   `.false.`) switches MARBL on, as in UCLA ROMS after 0.16.0; before,
   `nt_bgc > 0` did. `nt_bgc` must be 0 without it and MARBL's tracer count
@@ -377,16 +436,18 @@ v0.1.2-beta, bit for bit.
   splits the domain).
 - Namelist: `sponge_profile` (`&v_sponge_settings`: `'linear'`, the
   default, or `'cosine'`) and `linear_drag` (`&bottom_drag_settings`,
-  default `.false.`), as in UCLA ROMS after 0.16.0. `ana_grid`,
-  `ana_initial` and `ana_vmix` are read and stop the run when `.true.`.
+  default `.false.`), as in UCLA ROMS after 0.16.0. `ana_grid`
+  and `ana_initial` are read and stop the run when `.true.`
+  (`vmix_scheme = 'analytical'` stops too).
 - Namelist: `surf_frc_type` (`&surf_frc_settings`: `'bulk'`, the default,
   `'flux'` or `'none'`) chooses the surface forcing, as in UCLA ROMS after
-  0.16.0. Before, the forcing files' variables chose it. Every variable of
+  0.16.0; without the group it is `'none'`. Before, the forcing files'
+  variables chose it. Every variable of
   the chosen type must be in the files (before, some were 0 when missing);
   a flux-forced case must set `'flux'`, one without surface forcing
   `'none'`.
-- Namelist: `&periodic_settings` (`ew_periodic`, `ns_periodic`, default
-  `.false.`) sets the periodic directions, as in UCLA ROMS after 0.16.0.
+- Namelist: `&boundary_settings` `ew_periodic` and `ns_periodic` (default
+  `.false.`) set the periodic directions, as in UCLA ROMS.
   The size of the grid file no longer does: a grid file of LLm x MMm points
   (doubly periodic) needs both keys, and stops the run without them. The
   grid, initial and restart files may use UCLA ROMS's layout (LLm+2 x MMm+2;
@@ -399,22 +460,20 @@ v0.1.2-beta, bit for bit.
   in a periodic direction, on the grid and 2x coarse, is the periodic copy
   of the interior, as UCLA ROMS's exchanges make it; before, the fluxes
   next to the seam were wrong. Non-periodic runs are unchanged, bit for bit.
-- Namelist: `&open_boundary_settings` (`obc_west`, `obc_east`, `obc_south`,
-  `obc_north`, default `.true.`) sets the open sides, as in UCLA ROMS after
-  0.16.0. Before, the sides with `zeta` or barotropic velocity data in the
+- Namelist: `&boundary_settings` `obc_west`, `obc_east`, `obc_south` and
+  `obc_north` (default `.true.`) set the open sides, as in UCLA ROMS. Before, the sides with `zeta` or barotropic velocity data in the
   boundary files were open; a domain whose files hold only some sides must
   now set the others to `.false.`. Boundary data missing on an open side stop
   the run (before, missing `u`, `v`, `temp`, `salt` and MARBL tracers were
   0), and so do the schemes the GPU does not have.
-- Namelist: `use_boundary_sponge` (`&v_sponge_settings`, default `.true.`)
-  switches the sponge along the open boundaries, as in UCLA ROMS after
-  0.16.0, where it replaces the `SPONGE` cpp key. Runs without the key are
-  unchanged. A negative `v_sponge` stops the run (before, its momentum part
-  was ignored).
-- Namelist: a surface restoring switch (`sflx_corr`, `qcorrection`,
-  `cflx_corr`) that is on stops the run if its coefficient group
-  (`&sss_correction`, `&sst_correction`, `&dic_alk_correction`) is missing,
-  as in UCLA ROMS; before, 7.777 cm/day was used.
+- Namelist: the sponge along the open boundaries is on unless `v_sponge = 0`
+  and `v_sponge_trc` is 0 or negative, as in UCLA ROMS (where `v_sponge = 0`
+  replaces the `SPONGE` cpp key; `use_boundary_sponge` is retired). A
+  negative `v_sponge` stops the run (before, its momentum part was ignored).
+- Namelist: a surface restoring switch (`restore_sss`, `restore_sst`,
+  `restore_dic_alk` in `&surface_restoring_settings`) that is on stops the
+  run if its rate (`dSSSdt`, `dSSTdt`, `dCdt`) is not set, as in UCLA ROMS;
+  before, 7.777 cm/day was used.
 - Namelist: `ub_tune` (`&sponge_tune_settings`) is renamed
   `apply_sponge_tune`, as in UCLA ROMS after 0.16.0; a namelist with the old
   name stops at the read. `sponge_avg` defaults to `.true.`, as in UCLA
@@ -432,11 +491,12 @@ v0.1.2-beta, bit for bit.
   first window. `uscl_to_cdr.py` of UCLA ROMS 0.13.0 and later reads them.
 - BGC output follows UCLA ROMS: the MARBL tracers and diagnostics are in the
   `_bgc`, `_bgc_avg`, `_bgc_dia` and `_bgc_dia_avg` files (double), each with
-  its `&bgc_settings` switch, period and records per file, and no longer in
+  its `&bgc_settings` switch, period and records per file (the 0.17 names:
+  `output_period_bgc_dia_his`, `nrpf_bgc_dia_his`, ...), and no longer in
   `_his`. A program that reads them from `_his` must read `_bgc` and
   `_bgc_dia`, and the namelist must set `wrt_bgc_his` and `wrt_bgc_dia_his`.
   A stream that is on needs its period and `nrpf_*` above 0 (before, 100 s and
-  20 for `_bgc_avg`), and `output_period_bgc_avg_dia` must be a multiple of
+  20 for `_bgc_avg`), and `output_period_bgc_dia_avg` must be a multiple of
   the MARBL timestep. A list that names no tracer, or no diagnostic, writes
   all, as in UCLA ROMS.
 - Averages follow UCLA ROMS 0.16.0. `_avg` and `_bgc_avg` average `u`, `v`
@@ -470,11 +530,6 @@ v0.1.2-beta, bit for bit.
   `lat_rho` when it has one). As in UCLA ROMS, a grid file without the
   variable, or with one that cannot be read as a character (e.g. a
   netCDF-4 string), stops too; before, the GPU did not read it.
-- `parallel_io` (`&pio_settings`) defaults to the build's value in UCLA
-  ROMS, so its template leaves the key out. The GPU's default stays
-  `.true.` (joined files, as a `make PIO=yes` build); the stop message for
-  `parallel_io = .false.` now says the key can be left out. No change in
-  behaviour.
 - Child boundary data (`do_extract`): a nesting-file point that would be
   interpolated only from parent land stops the run at start-up, as in
   UCLA ROMS (CWorthy-ocean/ucla-roms#534), with a message naming the
@@ -495,12 +550,12 @@ use with MARBL; other CPU options are not available. In ROMS terms:
 - Spherical curvilinear grids (`&grid_settings spherical`, `curvgrid` at their default `.true.`)
 - Momentum advection and Coriolis (`&numerics_settings uv_adv`, `uv_cor` at their default `.true.`)
 - SM09 s-coordinate, Shchepetkin pressure-gradient scheme
-- Split nonlinear equation of state (`&numerics_settings eos = 'nonlinear'`, the default)
+- Split nonlinear equation of state (`&eos_settings eos = 'nonlinear'`, the default; `rho0` is set there)
 - LF-AM3 predictor / corrector time stepping
 - Split-explicit barotropic mode (FB AB3-AM4) with the `weight(1:2,1:nfast)` filter, or the implicit free surface (`&implicit_fs`)
 - Thickness-aware C4 predictor / U3 corrector vertical advection
 - UPSTREAM_TS horizontal tracer advection; `&numerics_settings upstream_ts_land_curv` (default `.false.`, as UCLA ROMS) drops the curvature term at faces next to land
-- LMD94 interior mixing and KPP surface and bottom boundary layers (SMOOTH_RIG, INT_AT_RHO_POINTS, SMOOTH_HBL, Jwt=1): `&vertical_mixing_settings` `lmd_mixing`, `lmd_kpp`, `lmd_bkpp`, `lmd_nonlocal`, `lmd_rimix` at their default `.true.`
+- LMD94 interior mixing and KPP surface and bottom boundary layers (SMOOTH_RIG, INT_AT_RHO_POINTS, SMOOTH_HBL, Jwt=1): `&vertical_mixing_settings` `vmix_scheme = 'lmd'`, `lmd_kpp`, `lmd_bkpp`, `lmd_nonlocal`, `lmd_rimix` at their default `.true.`
 - Not available (the run stops): NHMG, isoneutral advection (`adv_isoneutral`), parabolic splines (`parabolic_splines`), the linear equation of state (`eos = 'linear'`), any LMD setting turned off, convective mixing (`lmd_convec`), `spherical`, `curvgrid`, `uv_adv` or `uv_cor` turned off
 
 ## Validation

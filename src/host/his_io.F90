@@ -8,6 +8,7 @@ module his_io
   use gpu_state
   use time_state
   use nc_io
+  use nml_util, only: nml_stop, nml_off
   use io_server
   use io_server, only: io_init8, io_stage8_begin, io_stage8_2d, io_stage8_3d, io_stage8_3d_pt, io_stage8_end
   use comm_mod, only: have_io_server
@@ -27,19 +28,19 @@ module his_io
   logical, public :: wrt_file_his = .false.
   logical, public :: wrt_file_rst = .false.
   real(rp) :: output_period_his = 100.0_rp
-  real(rp) :: output_period_rst = 2000.0_rp
+  real(rp) :: output_period_rst = 100.0_rp
   integer  :: nrpf_his = 20
   integer  :: nrpf_rst = 2
   logical  :: monthly_restarts = .false.
   logical  :: wrt_Z = .true., wrt_Ub = .true., wrt_Vb = .true.
   logical  :: wrt_U = .true., wrt_V = .true., wrt_R = .true.
-  logical  :: wrt_O = .true., wrt_W = .false.
+  logical  :: wrt_O = .true., wrt_W = .true.
   logical  :: wrt_Akv = .true., wrt_Akt = .true., wrt_Aks = .true.
   logical  :: wrt_Hbls = .true., wrt_Hbbl = .true.
   logical  :: wrt_temp = .true., wrt_salt = .true.
   ! &ts_output_settings: temperature and salinity in the averages file
-  ! (avg_out), as the CPU's wrt_t_avg; .false. when absent, as the CPU.
-  logical, public :: wrt_avg_temp = .false., wrt_avg_salt = .false.
+  ! (avg_out), as the CPU's wrt_t_avg; .true. when absent, as the CPU.
+  logical, public :: wrt_avg_temp = .true., wrt_avg_salt = .true.
 
   character(len=512) :: output_root = './output'
   character(len=256) :: output_title = 'roms_gpu'
@@ -52,11 +53,10 @@ module his_io
   real(rp), WORK_ATTR allocatable :: wvl(:,:,:)     ! true vertical velocity (wrt_W)
 
   ! Calendar, as the CPU's roms_read_write: model time is in seconds since
-  ! &reference_date_settings reference_date (default 2000/1/1). Output files
+  ! &time_stepping reference_date (default 2000/1/1). Output files
   ! are named <root>_<stream>.<YYYYMMDDHHMMSS>.nc, the model date at which
   ! the CPU creates the file (output_fname), and ocean_time carries
   ! long_name = refdatestr.
-  integer :: reference_date(3) = (/2000, 1, 1/)
   integer(8) :: ref_offset = 946684800_8           ! seconds from 1970/1/1 to reference_date
   character(len=21), public :: refdatestr = 'Time since 2000/01/01'
 
@@ -65,10 +65,11 @@ module his_io
   integer :: gxi, geta, gxi_u, geta_v           ! global file dimensions
 
   public :: read_output_namelist
-  public :: read_refdate_namelist
+  public :: set_reference_date
   public :: output_fname
   public :: def_avg_times
-  public :: output_period_rst   ! sponge_out: the CPU's file-length check
+  public :: output_period_rst   ! the CPU's file-length check below
+  public :: check_output_divides_rst, check_dt_factor
   public :: set_output_root
   public :: init_output
   public :: wrt_his
@@ -97,13 +98,14 @@ contains
          wrt_avg_Z, wrt_avg_Ub, wrt_avg_Vb, wrt_avg_U, wrt_avg_V, wrt_avg_R, &
          wrt_avg_O, wrt_avg_W, wrt_avg_Akv, wrt_avg_Akt, wrt_avg_Aks, &
          wrt_avg_Hbls, wrt_avg_Hbbl
-    ! wrt_temp_dia, wrt_salt_dia: read so that a CPU namelist reads; .true.
-    ! stops the run (feature_guard)
+    ! wrt_temp_dia, wrt_salt_dia: read so that a CPU namelist reads. The CPU uses them only
+    ! under diag_trc (tracers.F90, step3d_t_mod.F90), which stops the GPU run
+    ! (cpu_only_groups.F90), so they need no check of their own.
     namelist /ts_output_settings/ wrt_temp, wrt_salt, wrt_avg_temp, wrt_avg_salt, wrt_temp_dia, wrt_salt_dia, &
          wrt_passive
 
     output_period_his = 100.0_rp
-    output_period_rst = 2000.0_rp
+    output_period_rst = 100.0_rp
     output_period_avg = 100.0_rp
     nrpf_his = 20
     nrpf_avg = 20
@@ -113,7 +115,7 @@ contains
     monthly_restarts = .false.
     wrt_Z = .true.; wrt_Ub = .true.; wrt_Vb = .true.
     wrt_U = .true.; wrt_V = .true.; wrt_R = .true.
-    wrt_O = .true.; wrt_W = .false.
+    wrt_O = .true.; wrt_W = .true.
     wrt_Akv = .true.; wrt_Akt = .true.; wrt_Aks = .true.
     wrt_Hbls = .true.; wrt_Hbbl = .true.
     wrt_avg_Z = .true.; wrt_avg_Ub = .true.; wrt_avg_Vb = .true.
@@ -122,22 +124,17 @@ contains
     wrt_avg_Akt = .true.; wrt_avg_Aks = .true.
     wrt_avg_Hbls = .true.; wrt_avg_Hbbl = .true.
     wrt_temp = .true.; wrt_salt = .true.
-    wrt_avg_temp = .false.; wrt_avg_salt = .false.
+    wrt_avg_temp = .true.; wrt_avg_salt = .true.
     wrt_temp_dia = .false.; wrt_salt_dia = .false.
     wrt_passive = .true.   ! generic passive and CDR_LITE tracers in _his, as the CPU
 
     rewind(unit)
     read(unit, nml=basic_output_settings, iostat=ios, iomsg=msg)
-    if (ios > 0) then
-      write(*,*) 'BASIC_OUTPUT_SETTINGS: ', trim(iomsg_text(msg))
-      error stop 'read_output_namelist'
-    endif
+    call nml_stop(ios, msg, 'BASIC_OUTPUT_SETTINGS')
     rewind(unit)
     read(unit, nml=ts_output_settings, iostat=ios, iomsg=msg)
-    if (ios > 0) then
-      write(*,*) 'TS_OUTPUT_SETTINGS: ', trim(iomsg_text(msg))
-      error stop 'read_output_namelist'
-    endif
+    call nml_stop(ios, msg, 'TS_OUTPUT_SETTINGS')
+    call nml_off('BASIC_OUTPUT_SETTINGS', 'monthly_restarts', monthly_restarts, 'monthly restarts')
     call apply_output_flags(output_period_his, output_period_rst, nrpf_his, &
          wrt_file_his, wrt_file_rst, monthly_restarts, wrt_Z, wrt_Ub, wrt_Vb, &
          wrt_U, wrt_V, wrt_R, wrt_O, wrt_W, wrt_Akv, wrt_Akt, wrt_Aks, &
@@ -153,7 +150,7 @@ contains
     logical,  intent(in) :: akv, akt, aks, hbls, hbbl, temp, salt
     output_period_his = p_his
     output_period_rst = p_rst
-    if (nrec > 0) nrpf_his = nrec
+    nrpf_his = nrec     ! 0 stays 0: the CPU's file-length check then stops (check_output_divides_rst)
     wrt_file_his = his
     wrt_file_rst = rst
     monthly_restarts = monthly
@@ -172,7 +169,59 @@ contains
     output_title = trim(title)
   end subroutine set_output_root
 
+  subroutine check_output_divides_rst(write_enabled, rec_period, recs_per_file, label)
+    ! The CPU's precheck check_output_divides_rst (precheck.F90): with restarts on, an output
+    ! stream that is on needs nrpf * period > 0 dividing output_period_rst (a restart then never
+    ! leaves a partial file). Same condition and message; stops. monthly_restarts stops at its
+    ! read (nml_off), so the CPU's exemption for it never applies here.
+    logical,          intent(in) :: write_enabled
+    real(rp),         intent(in) :: rec_period
+    integer,          intent(in) :: recs_per_file
+    character(len=*), intent(in) :: label
+    real(8) :: newfile_freq
+    character(len=1024) :: info
+    if (.not. wrt_file_rst .or. monthly_restarts) return
+    if (.not. write_enabled) return
+    newfile_freq = real(recs_per_file, 8) * real(rec_period, 8)
+    if (newfile_freq <= 0.0d0) then
+      write(info,*) trim(label)//' frequency = ', newfile_freq, '. Restart frequency = ', real(output_period_rst, 8), &
+           '. The frequency of writing the '//trim(label)//' file must be positive and evenly divide the restart', &
+           ' frequency (this prevents writing partial '//trim(label)//' files).'
+    elseif (mod(real(output_period_rst, 8), newfile_freq) /= 0.0d0) then
+      write(info,*) trim(label)//' frequency = ', newfile_freq, '. Restart frequency = ', real(output_period_rst, 8), &
+           '. The frequency of writing the '//trim(label)//' file must evenly divide the restart frequency', &
+           ' (this prevents writing partial '//trim(label)//' files).'
+    else
+      return
+    endif
+    if (comm_rank() == 0) then
+      write(*,'(a)') 'ERROR [precheck/check_output_divides_rst]:'
+      write(*,'(a)') trim(info)
+      flush(6)
+    endif
+    error stop 'check_output_divides_rst: nrpf * output period must divide output_period_rst (see above)'
+  end subroutine check_output_divides_rst
+
+  subroutine check_dt_factor(write_enabled, period, period_name)
+    ! The CPU's "dt is not a factor of output_period_*" stop (basic_output.F90 init_avg_arrays,
+    ! bgc_io.F90): same condition (exact mod in double) and wording.
+    logical,          intent(in) :: write_enabled
+    real(rp),         intent(in) :: period
+    character(len=*), intent(in) :: period_name
+    if (.not. write_enabled) return
+    if (mod(real(period, 8), real(dt, 8)) == 0.0d0) return
+    if (comm_rank() == 0) then
+      write(*,'(a)') 'ERROR [basic_output/init_avg_arrays]:'
+      write(*,'(a,es24.16,a,a,a,es24.16,a)') 'dt (', real(dt, 8), ') is not a factor of ', trim(period_name), ' (', &
+           real(period, 8), ')'
+      flush(6)
+    endif
+    error stop 'check_dt_factor: dt is not a factor of an output period (see above)'
+  end subroutine check_dt_factor
+
   subroutine init_output()
+    call check_dt_factor(wrt_file_his, output_period_his, 'output_period_his')
+    call check_output_divides_rst(wrt_file_his, output_period_his, nrpf_his, 'his')
     output_ready = .false.
     rec_his = 0; rec_rst = 0
     nfile_his = 0; nfile_rst = 0
@@ -182,7 +231,6 @@ contains
     call set_write_bounds()
     call init_staging()
     output_ready = .true.
-    if (monthly_restarts) write(*,*) 'monthly_restarts is not implemented; using output_period_rst'
     if (wrt_file_his) then
       write(*,'(a,es12.4,a)') 'history: initial write, period = ', output_period_his, ' s'
       call wrt_his(.true.)
@@ -723,26 +771,17 @@ contains
     deallocate(tmp)
   end subroutine put_omega
 
-  subroutine read_refdate_namelist(unit)
-    ! &reference_date_settings reference_date = y, m, d (the CPU's
-    ! roms_read_write; absent: 2000/1/1). Names and attributes only: model
+  subroutine set_reference_date(reference_date)
+    ! reference_date = y, m, d, read from &time_stepping by case_io (the CPU's
+    ! roms_read_write; default 2000/1/1). Names and attributes only: model
     ! time comes from the initial file's ocean_time, as on the CPU.
-    integer, intent(in) :: unit
-    integer :: ios
-    character(len=512) :: msg
-    namelist /reference_date_settings/ reference_date
-    rewind(unit)
-    read(unit, nml=reference_date_settings, iostat=ios, iomsg=msg)
-    if (ios > 0) then
-      write(*,*) 'REFERENCE_DATE_SETTINGS: ', trim(iomsg_text(msg))
-      error stop 'read_refdate_namelist'
-    endif
+    integer, intent(in) :: reference_date(3)
     ! the CPU's init_refdate
     ref_offset = 86400_8 * int(julian_day(reference_date(1), reference_date(2), reference_date(3)) - &
                                julian_day(1970, 1, 1), 8)
     write(refdatestr, '(A,I4,A,I0.2,A,I0.2)') 'Time since ', reference_date(1), '/', &
          reference_date(2), '/', reference_date(3)
-  end subroutine read_refdate_namelist
+  end subroutine set_reference_date
 
   integer function julian_day(y, m, d)
     ! the CPU's init_refdate (integer arithmetic, as written there)
